@@ -1,0 +1,10 @@
+{
+  "name": "spider-solitaire-layaair-mini",
+  "version": "1.0.0",
+  "description": "经典蜘蛛纸牌 - LayaAir 微信小游戏项目",
+  "private": true,
+  "scripts": {
+    "check": "node --check src/Main.js && node --check src/game/SpiderSolitaire.js && node --check src/platform/MiniAdapter.js && node --check src/ui/SpiderSolitaireScene.js",
+    "build:wx": "echo \"请使用 LayaAir IDE 或项目构建链导出微信小游戏\""
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "蜘蛛纸牌",
+  "appid": "__UNI__SPIDER_SOLITAIRE",
+  "description": "1:1 致敬 Windows 经典蜘蛛纸牌的 LayaAir 小游戏",
+  "versionName": "1.0.0",
+  "versionCode": "1",
+  "platforms": [
+    "wx",
+    "qq",
+    "tt",
+    "my",
+    "swan"
+  ]
+}

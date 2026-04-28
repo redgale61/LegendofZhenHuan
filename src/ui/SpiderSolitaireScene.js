@@ -1,0 +1,1816 @@
+"use strict";
+
+const SpiderSolitaire = require("../game/SpiderSolitaire");
+const MiniAdapter = require("../platform/MiniAdapter");
+
+const SUIT_SYMBOLS = ["♠", "♥", "♣", "♦"];
+const SUIT_COLORS = ["#1E1E1E", "#C93C3C", "#1E1E1E", "#C93C3C"];
+const THEME_GROUPS = [
+  { id: "default", name: "默认" },
+  { id: "palace-characters", name: "人物" },
+  { id: "palace-scenes", name: "场景" }
+];
+const THEME_IMAGE_COUNT = 8;
+
+function drawRoundRect(graphics, x, y, width, height, radius, fillColor, lineColor, lineWidth) {
+  graphics.drawRoundRect(
+    x,
+    y,
+    width,
+    height,
+    radius,
+    radius,
+    radius,
+    radius,
+    fillColor,
+    lineColor || null,
+    lineWidth || 1
+  );
+}
+
+class SpiderSolitaireScene extends Laya.Sprite {
+  constructor() {
+    super();
+    this.engine = new SpiderSolitaire();
+    this.dragging = null;
+    this.pendingPointer = null;
+    this.animatingMove = null;
+    this.animatingDeal = null;
+    this.autoPlayEnabled = false;
+    this.autoPlayAttempts = 0;
+    this.maxAutoPlayAttempts = 20;
+    this.lastAutoMove = null;
+    this.isAnimating = false;
+    this.winCelebrationActive = false;
+    this.winCelebrationPlayed = false;
+    this.winCelebrationQueued = false;
+    this.pendingWinCelebrationSets = null;
+    this.winCelebrationState = null;
+    this.boardLayer = new Laya.Sprite();
+    this.overlayLayer = new Laya.Sprite();
+    this.effectLayer = new Laya.Sprite();
+    this.uiLayer = new Laya.Sprite();
+    this.columnHitAreas = [];
+    this.elapsedStartTimestamp = Date.now();
+    this.savedDifficulty = parseInt(MiniAdapter.getStorageSync("spider_difficulty") || "1", 10) || 1;
+    this.themes = this.createThemeOptions();
+    this.cardBackThemes = this.createCardBackOptions();
+    this.currentThemeId = MiniAdapter.getStorageSync("spider_background_theme") || MiniAdapter.getStorageSync("spider_theme") || "classic";
+    this.currentTheme = this.getThemeById(this.currentThemeId);
+    this.currentCardBackId = MiniAdapter.getStorageSync("spider_card_back_theme") || "classic";
+    this.currentCardBackTheme = this.getCardBackById(this.currentCardBackId);
+    this.themePanel = null;
+    this.themePanelData = null;
+    this.activeThemeTab = "background";
+    this.themeListDragHandlers = null;
+    this.layout = null;
+
+    this.size(Laya.stage.width, Laya.stage.height);
+    this.updateLayout();
+    this.boardLayer.mouseThrough = true;
+    this.uiLayer.mouseThrough = true;
+    this.overlayLayer.mouseThrough = true;
+    this.effectLayer.mouseThrough = true;
+    this.addChild(this.boardLayer);
+    this.addChild(this.uiLayer);
+    this.addChild(this.overlayLayer);
+    this.addChild(this.effectLayer);
+
+    this.createBackground();
+    this.createTopBar();
+    this.createButtons();
+    this.bindGlobalInput();
+    this.startNewGame(this.savedDifficulty);
+    this.startTimer();
+  }
+
+  updateLayout() {
+    const stageWidth = this.width || Laya.stage.width || 750;
+    const stageHeight = this.height || Laya.stage.height || 1334;
+    const minSidePadding = 4;
+    const columnGap = 1;
+    const usableWidth = stageWidth - minSidePadding * 2;
+    const cardWidth = Math.max(50, Math.floor((usableWidth - columnGap * 9) / 10));
+    const cardHeight = Math.floor(cardWidth * 1.36);
+    const boardWidth = cardWidth * 10 + columnGap * 9;
+    const sidePadding = Math.max(2, Math.floor((stageWidth - boardWidth) / 2));
+    const buttonGap = 8;
+    const buttonHeight = 40;
+    const primaryButtonWidth = Math.floor((stageWidth - sidePadding * 2 - buttonGap * 2) / 3);
+    const secondaryButtonWidth = Math.floor((stageWidth - sidePadding * 2 - buttonGap * 4) / 5);
+    const topSafeGap = 30;
+    const bottomSafeGap = 30;
+    const titleY = topSafeGap;
+    const infoY = topSafeGap + 42;
+    const messageY = topSafeGap + 94;
+    const row1Y = topSafeGap + 136;
+    const row2Y = topSafeGap + 184;
+    const row3Y = topSafeGap + 232;
+    const stockScale = 0.62;
+    const stockHeight = Math.floor(cardHeight * stockScale) + 26;
+    const stockAreaY = stageHeight - bottomSafeGap - stockHeight;
+    const demoButtonWidth = Math.floor((stageWidth - sidePadding * 2 - buttonGap) / 2);
+    const utilityButtonWidth = demoButtonWidth;
+    const boardTop = row3Y + buttonHeight + 24;
+
+    this.layout = {
+      stageWidth: stageWidth,
+      stageHeight: stageHeight,
+      topSafeGap: topSafeGap,
+      bottomSafeGap: bottomSafeGap,
+      sidePadding: sidePadding,
+      columnGap: columnGap,
+      cardWidth: cardWidth,
+      cardHeight: cardHeight,
+      faceDownGap: Math.max(10, Math.floor(cardHeight * 0.12)),
+      faceUpGap: Math.max(28, Math.floor(cardHeight * 0.5)),
+      titleY: titleY,
+      infoY: infoY,
+      messageY: messageY,
+      row1Y: row1Y,
+      row2Y: row2Y,
+      row3Y: row3Y,
+      buttonGap: buttonGap,
+      buttonHeight: buttonHeight,
+      primaryButtonWidth: primaryButtonWidth,
+      secondaryButtonWidth: secondaryButtonWidth,
+      demoButtonWidth: demoButtonWidth,
+      utilityButtonWidth: utilityButtonWidth,
+      stockAreaY: stockAreaY,
+      stockScale: stockScale,
+      boardTop: boardTop,
+      boardBottomPadding: stockHeight + bottomSafeGap + 20,
+      tableHeight: stockAreaY - boardTop - 18,
+      boardWidth: boardWidth,
+      primaryRowXs: [
+        sidePadding,
+        sidePadding + primaryButtonWidth + buttonGap,
+        sidePadding + (primaryButtonWidth + buttonGap) * 2
+      ],
+      secondaryRowXs: [
+        sidePadding,
+        sidePadding + secondaryButtonWidth + buttonGap,
+        sidePadding + (secondaryButtonWidth + buttonGap) * 2,
+        sidePadding + (secondaryButtonWidth + buttonGap) * 3,
+        sidePadding + (secondaryButtonWidth + buttonGap) * 4
+      ],
+      themeButtonX: sidePadding,
+      demoButtonX: sidePadding + utilityButtonWidth + buttonGap
+    };
+  }
+
+  createBackground() {
+    this.bg = new Laya.Sprite();
+    this.bgImage = new Laya.Sprite();
+    this.addChildAt(this.bg, 0);
+    this.bg.addChild(this.bgImage);
+    this.drawTable();
+  }
+
+  drawTable() {
+    const layout = this.layout;
+    const graphics = this.bg.graphics;
+    const themed = !!(this.currentTheme && this.currentTheme.background);
+    graphics.clear();
+    this.bgImage.graphics.clear();
+    this.bgImage.removeChildren();
+    if (themed) {
+      this.bgImage.size(this.width, this.height);
+      this.bgImage.loadImage(this.currentTheme.background, null, 0, 0, this.width, this.height);
+      graphics.drawRect(0, 0, this.width, this.height, "rgba(6,42,25,0.52)");
+    } else {
+      graphics.drawRect(0, 0, this.width, this.height, "#106B42");
+    }
+    for (let i = 0; i < 10; i += 1) {
+      const x = layout.sidePadding + i * (layout.cardWidth + layout.columnGap);
+      graphics.drawRect(x, layout.boardTop, layout.cardWidth, layout.tableHeight, themed ? "rgba(15,94,58,0.62)" : "#0F5E3A");
+      graphics.drawRect(x, layout.boardTop, layout.cardWidth, layout.tableHeight, null, themed ? "rgba(255,232,170,0.34)" : "#0B4A2D", 2);
+    }
+  }
+
+  createThemeOptions() {
+    const themes = [{
+      id: "classic",
+      name: "经典绿桌",
+      image: "",
+      background: ""
+    }];
+
+    for (let groupIndex = 0; groupIndex < THEME_GROUPS.length; groupIndex += 1) {
+      const group = THEME_GROUPS[groupIndex];
+      for (let imageIndex = 1; imageIndex <= THEME_IMAGE_COUNT; imageIndex += 1) {
+        const imagePath = "assets/themes/" + group.id + "/backgrounds/zhz-" + imageIndex + ".webp";
+        themes.push({
+          id: group.id + "-" + imageIndex,
+          name: group.name + " " + imageIndex,
+          image: imagePath,
+          background: imagePath
+        });
+      }
+    }
+
+    return themes;
+  }
+
+  createCardBackOptions() {
+    const cardBacks = [{
+      id: "classic",
+      name: "经典牌背",
+      image: "",
+      cardBack: ""
+    }];
+
+    for (let groupIndex = 0; groupIndex < THEME_GROUPS.length; groupIndex += 1) {
+      const group = THEME_GROUPS[groupIndex];
+      for (let imageIndex = 1; imageIndex <= THEME_IMAGE_COUNT; imageIndex += 1) {
+        const imagePath = "assets/themes/" + group.id + "/card-backs/zhz-" + imageIndex + ".webp";
+        cardBacks.push({
+          id: group.id + "-" + imageIndex,
+          name: group.name + " " + imageIndex,
+          image: imagePath,
+          cardBack: imagePath
+        });
+      }
+    }
+
+    return cardBacks;
+  }
+
+  getThemeById(themeId) {
+    for (let i = 0; i < this.themes.length; i += 1) {
+      if (this.themes[i].id === themeId) {
+        return this.themes[i];
+      }
+    }
+    return this.themes[0];
+  }
+
+  getCardBackById(themeId) {
+    for (let i = 0; i < this.cardBackThemes.length; i += 1) {
+      if (this.cardBackThemes[i].id === themeId) {
+        return this.cardBackThemes[i];
+      }
+    }
+    return this.cardBackThemes[0];
+  }
+
+  onThemeTap() {
+    if (this.themePanel && this.themePanel.parent) {
+      this.closeThemePanel();
+      return;
+    }
+    this.showThemePanel();
+  }
+
+  applyTheme(themeId) {
+    const theme = this.getThemeById(themeId);
+    this.currentTheme = theme;
+    this.currentThemeId = theme.id;
+    MiniAdapter.setStorageSync("spider_background_theme", theme.id);
+    this.closeThemePanel();
+    this.drawTable();
+    this.render();
+    this.showMessage(theme.background ? "已切换背景：" + theme.name : "已恢复经典背景");
+  }
+
+  applyCardBackTheme(themeId) {
+    const theme = this.getCardBackById(themeId);
+    this.currentCardBackTheme = theme;
+    this.currentCardBackId = theme.id;
+    MiniAdapter.setStorageSync("spider_card_back_theme", theme.id);
+    this.closeThemePanel();
+    this.render();
+    this.showMessage(theme.cardBack ? "已切换牌背：" + theme.name : "已恢复经典牌背");
+  }
+
+  showThemePanel() {
+    const panel = new Laya.Sprite();
+    const panelWidth = Math.min(this.width - 32, 680);
+    const panelHeight = Math.min(this.height - 100, 820);
+    const panelX = Math.floor((this.width - panelWidth) / 2);
+    const panelY = Math.floor((this.height - panelHeight) / 2);
+    const padding = 18;
+    const titleHeight = 54;
+    const tabHeight = 42;
+    const listTop = titleHeight + tabHeight + 26;
+    const listWidth = panelWidth - padding * 2;
+    const listHeight = panelHeight - listTop - padding;
+    const columns = panelWidth >= 560 ? 4 : 3;
+    const gap = 10;
+    const itemWidth = Math.floor((listWidth - gap * (columns - 1)) / columns);
+    const itemHeight = 108;
+    const thumbHeight = 76;
+
+    panel.size(this.width, this.height);
+    panel.mouseEnabled = true;
+    panel.mouseThrough = false;
+    panel.graphics.drawRect(0, 0, this.width, this.height, "rgba(0,0,0,0.46)");
+
+    const box = new Laya.Sprite();
+    box.size(panelWidth, panelHeight);
+    box.mouseEnabled = true;
+    drawRoundRect(box.graphics, 0, 0, panelWidth, panelHeight, 18, "#FFF8DC", "#8B6A1B", 3);
+    box.pos(panelX, panelY);
+    panel.addChild(box);
+
+    const title = this.createLabel("选择换肤图片", 24, "#5A3B00", true);
+    title.width = panelWidth;
+    title.height = titleHeight;
+    title.align = "center";
+    title.valign = "middle";
+    box.addChild(title);
+
+    const close = this.buildButton("关闭", 82, 34, this.closeThemePanel.bind(this));
+    close.pos(panelWidth - padding - 82, 12);
+    box.addChild(close);
+
+    const tabWidth = Math.floor((listWidth - gap) / 2);
+    const backgroundTab = this.buildThemeTab("背景图", "background", tabWidth, tabHeight);
+    backgroundTab.pos(padding, titleHeight + 2);
+    box.addChild(backgroundTab);
+
+    const cardBackTab = this.buildThemeTab("牌背图", "cardBack", tabWidth, tabHeight);
+    cardBackTab.pos(padding + tabWidth + gap, titleHeight + 2);
+    box.addChild(cardBackTab);
+
+    const viewport = new Laya.Sprite();
+    viewport.pos(padding, listTop);
+    viewport.size(listWidth, listHeight);
+    viewport.mouseEnabled = true;
+    viewport.scrollRect = new Laya.Rectangle(0, 0, listWidth, listHeight);
+    box.addChild(viewport);
+
+    const content = new Laya.Sprite();
+    viewport.addChild(content);
+
+    this.themePanel = panel;
+    this.themePanelData = {
+      viewport: viewport,
+      content: content,
+      listHeight: listHeight,
+      columns: columns,
+      gap: gap,
+      itemWidth: itemWidth,
+      itemHeight: itemHeight,
+      thumbHeight: thumbHeight,
+      tabButtons: {
+        background: backgroundTab,
+        cardBack: cardBackTab
+      }
+    };
+    this.renderThemeTabList(this.activeThemeTab);
+    this.effectLayer.addChild(panel);
+  }
+
+  buildThemeTab(label, type, width, height) {
+    return this.buildButton(label, width, height, this.renderThemeTabList.bind(this, type));
+  }
+
+  renderThemeTabList(type) {
+    if (!this.themePanelData) {
+      return;
+    }
+    this.activeThemeTab = type;
+    this.updateThemeTabs();
+    this.unbindThemeListDrag();
+
+    const data = this.themePanelData;
+    const themes = type === "background" ? this.themes : this.cardBackThemes;
+    const content = data.content;
+    content.removeChildren();
+    content.y = 0;
+
+    for (let i = 0; i < themes.length; i += 1) {
+      const theme = themes[i];
+      const row = Math.floor(i / data.columns);
+      const col = i % data.columns;
+      const item = this.createThemeItem(theme, data.itemWidth, data.itemHeight, data.thumbHeight, type);
+      item.pos(col * (data.itemWidth + data.gap), row * (data.itemHeight + data.gap));
+      content.addChild(item);
+    }
+
+    const totalRows = Math.ceil(themes.length / data.columns);
+    const contentHeight = totalRows * data.itemHeight + Math.max(0, totalRows - 1) * data.gap;
+    this.bindThemeListDrag(data.viewport, content, Math.max(0, contentHeight - data.listHeight));
+  }
+
+  updateThemeTabs() {
+    if (!this.themePanelData) {
+      return;
+    }
+    const tabs = this.themePanelData.tabButtons;
+    this.paintButton(tabs.background, tabs.background.width, tabs.background.height, this.activeThemeTab === "background");
+    this.paintButton(tabs.cardBack, tabs.cardBack.width, tabs.cardBack.height, this.activeThemeTab === "cardBack");
+  }
+
+  addThemeSection(content, titleText, themes, itemWidth, itemHeight, thumbHeight, columns, gap, startY, type) {
+    const sectionTitle = this.createLabel(titleText, 19, "#5A3B00", true);
+    sectionTitle.pos(2, startY);
+    content.addChild(sectionTitle);
+
+    const gridY = startY + 32;
+    for (let i = 0; i < themes.length; i += 1) {
+      const theme = themes[i];
+      const row = Math.floor(i / columns);
+      const col = i % columns;
+      const item = this.createThemeItem(theme, itemWidth, itemHeight, thumbHeight, type);
+      item.pos(col * (itemWidth + gap), gridY + row * (itemHeight + gap));
+      content.addChild(item);
+    }
+
+    const totalRows = Math.ceil(themes.length / columns);
+    return gridY + totalRows * itemHeight + Math.max(0, totalRows - 1) * gap;
+  }
+
+  createThemeItem(theme, width, height, thumbHeight, type) {
+    const item = new Laya.Sprite();
+    const active = type === "background"
+      ? this.currentTheme && this.currentTheme.id === theme.id
+      : this.currentCardBackTheme && this.currentCardBackTheme.id === theme.id;
+    item.size(width, height);
+    item.mouseEnabled = true;
+    drawRoundRect(item.graphics, 0, 0, width, height, 12, active ? "#FFE9A8" : "#FFFFFF", active ? "#FFB300" : "#C9A85A", active ? 3 : 1);
+    if (theme.image) {
+      const thumb = new Laya.Sprite();
+      thumb.loadImage(theme.image, null, 6, 6, width - 12, thumbHeight);
+      item.addChild(thumb);
+    } else {
+      drawRoundRect(item.graphics, 6, 6, width - 12, thumbHeight, 8, "#106B42", "#0B4A2D", 2);
+    }
+
+    const label = this.createLabel(theme.name, 15, "#4E3A08", true);
+    label.width = width;
+    label.align = "center";
+    label.pos(0, thumbHeight + 12);
+    item.addChild(label);
+    item.on(Laya.Event.CLICK, this, type === "background" ? this.applyTheme : this.applyCardBackTheme, [theme.id]);
+    return item;
+  }
+
+  bindThemeListDrag(viewport, content, maxScrollY) {
+    this.unbindThemeListDrag();
+    let dragging = false;
+    let lastY = 0;
+    const startDragList = function startDragList() {
+      dragging = true;
+      lastY = Laya.stage.mouseY;
+    };
+    const moveDragList = function moveDragList() {
+      if (!dragging || maxScrollY <= 0) {
+        return;
+      }
+      const currentY = Laya.stage.mouseY;
+      const deltaY = currentY - lastY;
+      lastY = currentY;
+      content.y = Math.min(0, Math.max(-maxScrollY, content.y + deltaY));
+    };
+    const endDragList = function endDragList() {
+      dragging = false;
+    };
+
+    this.themeListDragHandlers = {
+      viewport: viewport,
+      start: startDragList,
+      move: moveDragList,
+      end: endDragList
+    };
+    viewport.on(Laya.Event.MOUSE_DOWN, this, startDragList);
+    Laya.stage.on(Laya.Event.MOUSE_MOVE, this, moveDragList);
+    Laya.stage.on(Laya.Event.MOUSE_UP, this, endDragList);
+  }
+
+  unbindThemeListDrag() {
+    if (!this.themeListDragHandlers) {
+      return;
+    }
+    this.themeListDragHandlers.viewport.off(Laya.Event.MOUSE_DOWN, this, this.themeListDragHandlers.start);
+    Laya.stage.off(Laya.Event.MOUSE_MOVE, this, this.themeListDragHandlers.move);
+    Laya.stage.off(Laya.Event.MOUSE_UP, this, this.themeListDragHandlers.end);
+    this.themeListDragHandlers = null;
+  }
+
+  closeThemePanel() {
+    if (!this.themePanel) {
+      return;
+    }
+    this.unbindThemeListDrag();
+    this.themePanel.offAll();
+    this.themePanel.removeSelf();
+    this.themePanel.destroy(true);
+    this.themePanel = null;
+    this.themePanelData = null;
+  }
+
+  createTopBar() {
+    this.titleText = this.createLabel("蜘蛛纸牌", 30, "#F7F0C9", true);
+    this.uiLayer.addChild(this.titleText);
+
+    this.infoText = this.createLabel("", 18, "#FFFFFF", false);
+    this.infoText.wordWrap = true;
+    this.infoText.leading = 4;
+    this.uiLayer.addChild(this.infoText);
+
+    this.messageText = this.createLabel("", 18, "#FFE082", false);
+    this.messageText.wordWrap = true;
+    this.uiLayer.addChild(this.messageText);
+    this.positionTopBar();
+  }
+
+  positionTopBar() {
+    const layout = this.layout;
+    this.titleText.pos(layout.sidePadding, layout.titleY);
+    this.infoText.width = layout.stageWidth - layout.sidePadding * 2;
+    this.infoText.pos(layout.sidePadding, layout.infoY);
+    this.messageText.width = layout.stageWidth - layout.sidePadding * 2;
+    this.messageText.pos(layout.sidePadding, layout.messageY);
+  }
+
+  createButtons() {
+    this.buttons = [];
+    this.buttons.push(this.createButton("新游戏", 0, 0, this.layout.primaryButtonWidth, this.layout.buttonHeight, this.onNewGameTap.bind(this)));
+    this.buttons.push(this.createButton("撤销", 0, 0, this.layout.primaryButtonWidth, this.layout.buttonHeight, this.onUndoTap.bind(this)));
+    this.buttons.push(this.createButton("提示", 0, 0, this.layout.primaryButtonWidth, this.layout.buttonHeight, this.onHintTap.bind(this)));
+    this.buttons.push(this.createButton("发牌", 0, 0, this.layout.secondaryButtonWidth, this.layout.buttonHeight, this.onDealTap.bind(this)));
+    this.buttons.push(this.createButton("托管", 0, 0, this.layout.secondaryButtonWidth, this.layout.buttonHeight, this.onAutoPlayTap.bind(this)));
+    this.buttons.push(this.createButton("换肤", 0, 0, this.layout.utilityButtonWidth, this.layout.buttonHeight, this.onThemeTap.bind(this)));
+    this.buttons.push(this.createButton("通关动画", 0, 0, this.layout.utilityButtonWidth, this.layout.buttonHeight, this.onWinDemoTap.bind(this)));
+    this.newGameButton = this.buttons[0];
+    this.undoButton = this.buttons[1];
+    this.hintButton = this.buttons[2];
+    this.dealButton = this.buttons[3];
+    this.autoPlayButton = this.buttons[4];
+    this.themeButton = this.buttons[5];
+    this.winDemoButton = this.buttons[6];
+
+    this.difficultyButtons = [
+      this.createDifficultyButton("1花色", 0, 0, 1),
+      this.createDifficultyButton("2花色", 0, 0, 2),
+      this.createDifficultyButton("4花色", 0, 0, 4)
+    ];
+    this.positionButtons();
+  }
+
+  positionButtons() {
+    const layout = this.layout;
+    this.buttons[0].pos(layout.primaryRowXs[0], layout.row1Y);
+    this.buttons[1].pos(layout.primaryRowXs[1], layout.row1Y);
+    this.buttons[2].pos(layout.primaryRowXs[2], layout.row1Y);
+    this.buttons[3].pos(layout.secondaryRowXs[0], layout.row2Y);
+    this.buttons[4].pos(layout.secondaryRowXs[1], layout.row2Y);
+    this.difficultyButtons[0].pos(layout.secondaryRowXs[2], layout.row2Y);
+    this.difficultyButtons[1].pos(layout.secondaryRowXs[3], layout.row2Y);
+    this.difficultyButtons[2].pos(layout.secondaryRowXs[4], layout.row2Y);
+    this.buttons[5].pos(layout.themeButtonX, layout.row3Y);
+    this.buttons[6].pos(layout.demoButtonX, layout.row3Y);
+  }
+
+  createDifficultyButton(label, x, y, difficulty) {
+    return this.createButton(label, x, y, this.layout.secondaryButtonWidth, this.layout.buttonHeight, this.startNewGame.bind(this, difficulty));
+  }
+
+  createButton(label, x, y, width, height, handler) {
+    const button = this.buildButton(label, width, height, handler);
+    button.pos(x, y);
+    this.uiLayer.addChild(button);
+    return button;
+  }
+
+  buildButton(label, width, height, handler) {
+    const button = new Laya.Sprite();
+    button.size(width, height);
+    this.paintButton(button, width, height, false);
+    button.on(Laya.Event.CLICK, this, handler);
+
+    const text = this.createLabel(label, 18, "#513900", true);
+    text.width = width;
+    text.height = height;
+    text.align = "center";
+    text.valign = "middle";
+    button.addChild(text);
+    button.labelText = text;
+    return button;
+  }
+
+  setButtonLabel(button, label) {
+    if (button && button.labelText) {
+      button.labelText.text = label;
+    }
+  }
+
+  paintButton(button, width, height, highlighted) {
+    button.graphics.clear();
+    if (highlighted) {
+      drawRoundRect(button.graphics, 0, 0, width, height, 10, "#FFF0A8", "#FFB300", 3);
+      drawRoundRect(button.graphics, 2, 2, width - 4, height - 4, 10, "#F6D768", null, 1);
+    } else {
+      drawRoundRect(button.graphics, 0, 0, width, height, 10, "#F8E7A2", "#7B5A1D", 2);
+      drawRoundRect(button.graphics, 2, 2, width - 4, height - 4, 10, "#D5B96A", null, 1);
+    }
+  }
+
+  createLabel(text, fontSize, color, bold) {
+    const label = new Laya.Text();
+    label.text = text;
+    label.fontSize = fontSize;
+    label.color = color;
+    label.bold = !!bold;
+    label.font = "Arial";
+    return label;
+  }
+
+  bindGlobalInput() {
+    Laya.stage.on(Laya.Event.MOUSE_MOVE, this, this.onPointerMove);
+    Laya.stage.on(Laya.Event.MOUSE_UP, this, this.onPointerUp);
+    Laya.stage.on(Laya.Event.MOUSE_OUT, this, this.onPointerCancel);
+    Laya.stage.on(Laya.Event.BLUR, this, this.onPointerCancel);
+    Laya.stage.on(Laya.Event.RESIZE, this, this.onResize);
+  }
+
+  onResize() {
+    this.closeThemePanel();
+    this.cancelDragging(false);
+    this.pendingPointer = null;
+    this.clearTransientEffects(true);
+    this.size(Laya.stage.width, Laya.stage.height);
+    this.updateLayout();
+    this.positionTopBar();
+    this.rebuildButtons();
+    this.drawTable();
+    this.render();
+  }
+
+  rebuildButtons() {
+    for (let i = 0; i < this.buttons.length; i += 1) {
+      this.buttons[i].offAll();
+      this.buttons[i].destroy(true);
+    }
+    for (let i = 0; i < this.difficultyButtons.length; i += 1) {
+      this.difficultyButtons[i].offAll();
+      this.difficultyButtons[i].destroy(true);
+    }
+    this.buttons = [];
+    this.difficultyButtons = [];
+    this.createButtons();
+    this.highlightDifficulty();
+    this.updateAutoPlayButton();
+  }
+
+  startTimer() {
+    this.elapsedStartTimestamp = Date.now() - this.engine.elapsedSeconds * 1000;
+    Laya.timer.clear(this, this.updateTimer);
+    Laya.timer.loop(1000, this, this.updateTimer);
+  }
+
+  updateTimer() {
+    const seconds = Math.floor((Date.now() - this.elapsedStartTimestamp) / 1000);
+    this.engine.setElapsedSeconds(seconds);
+    this.updateInfoText();
+  }
+
+  startNewGame(difficulty, silentMessage) {
+    this.cancelDragging(false);
+    this.pendingPointer = null;
+    this.clearTransientEffects(true);
+    this.lastAutoMove = null;
+    this.winCelebrationActive = false;
+    this.winCelebrationPlayed = false;
+    this.winCelebrationQueued = false;
+    this.pendingWinCelebrationSets = null;
+    this.winCelebrationState = null;
+    this.savedDifficulty = difficulty;
+    MiniAdapter.setStorageSync("spider_difficulty", String(difficulty));
+    this.engine.reset(difficulty);
+    this.elapsedStartTimestamp = Date.now();
+    this.highlightDifficulty();
+    if (!silentMessage) {
+      this.showMessage("新牌局开始");
+    }
+    this.render();
+  }
+
+  highlightDifficulty() {
+    for (let i = 0; i < this.difficultyButtons.length; i += 1) {
+      const button = this.difficultyButtons[i];
+      const active = [1, 2, 4][i] === this.engine.difficulty;
+      button.alpha = active ? 1 : 0.72;
+    }
+  }
+
+  formatTime(totalSeconds) {
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0");
+  }
+
+  updateInfoText() {
+    this.infoText.text =
+      "分数 " + this.engine.score +
+      "  步数 " + this.engine.moves +
+      "  时间 " + this.formatTime(this.engine.elapsedSeconds) +
+      "  完成 " + this.engine.completedSets.length + "/8";
+  }
+
+  showMessage(text) {
+    this.messageText.text = text;
+    Laya.Tween.clearAll(this.messageText);
+    this.messageText.alpha = 1;
+    Laya.Tween.to(this.messageText, { alpha: 0.15 }, 2200);
+  }
+
+  onNewGameTap() {
+    this.stopAutoPlay(false);
+    if (this.isAnimating) return;
+    this.startNewGame(this.engine.difficulty);
+  }
+
+  onUndoTap() {
+    this.stopAutoPlay(false);
+    if (this.isAnimating) return;
+    if (this.engine.undo()) {
+      this.elapsedStartTimestamp = Date.now() - this.engine.elapsedSeconds * 1000;
+      this.showMessage("已撤销上一步");
+      this.render();
+      return;
+    }
+    this.showMessage("没有可撤销的操作");
+  }
+
+  onHintTap() {
+    this.stopAutoPlay(false);
+    if (this.isAnimating) return;
+    const hints = this.engine.getHints();
+    this.clearButtonHighlight();
+    if (hints.length === 0) {
+      if (this.engine.canDealFromStock()) {
+        this.highlightButton(this.dealButton);
+        this.showMessage("提示：当前没有可移动牌组，建议发新牌");
+      } else {
+        this.showMessage("提示：当前没有可移动牌组");
+      }
+      return;
+    }
+    const hint = hints[0];
+    this.flashColumn(hint.fromColumn);
+    this.flashColumn(hint.toColumn);
+    this.highlightButton(this.hintButton);
+    this.showMessage("提示：第 " + (hint.fromColumn + 1) + " 列可移动到第 " + (hint.toColumn + 1) + " 列");
+  }
+
+  onDealTap() {
+    this.stopAutoPlay(false);
+    if (this.isAnimating) return;
+    this.clearButtonHighlight();
+    if (this.playDealAnimation()) {
+      MiniAdapter.vibrateShort();
+      return;
+    }
+    this.showMessage("库存牌已发完");
+  }
+
+  onAutoPlayTap() {
+    if (this.autoPlayEnabled) {
+      this.stopAutoPlay(true);
+      return;
+    }
+    if (this.isAnimating) {
+      return;
+    }
+    this.autoPlayEnabled = true;
+    this.autoPlayAttempts = 1;
+    this.updateAutoPlayButton();
+    this.showMessage("自动托管已开启");
+    this.queueAutoPlayStep(200);
+  }
+
+  onWinDemoTap() {
+    this.stopAutoPlay(false);
+    if (this.winCelebrationActive || this.isAnimating) {
+      return;
+    }
+    this.cancelDragging(false);
+    this.pendingPointer = null;
+    this.clearButtonHighlight();
+    this.clearLayer(this.overlayLayer);
+    this.clearTransientEffects(true);
+    this.winCelebrationPlayed = false;
+    this.queueWinCelebration(this.buildWinCelebrationColumns(true));
+    this.showMessage("演示通关动画");
+  }
+
+  highlightButton(button) {
+    if (!button) {
+      return;
+    }
+    this.clearButtonHighlight();
+    this.paintButton(button, button.width, button.height, true);
+    button.scale(1.03, 1.03);
+    this.highlightedButton = button;
+  }
+
+  clearButtonHighlight() {
+    if (!this.highlightedButton) {
+      return;
+    }
+    this.paintButton(this.highlightedButton, this.highlightedButton.width, this.highlightedButton.height, false);
+    this.highlightedButton.scale(1, 1);
+    this.highlightedButton = null;
+  }
+
+  flashColumn(columnIndex) {
+    const area = this.columnHitAreas[columnIndex];
+    if (!area) {
+      return;
+    }
+    const marker = new Laya.Sprite();
+    drawRoundRect(
+      marker.graphics,
+      0,
+      0,
+      this.layout.cardWidth,
+      this.height - this.layout.boardTop - this.layout.boardBottomPadding,
+      12,
+      null,
+      "#FFE082",
+      4
+    );
+    marker.pos(area.x, this.layout.boardTop);
+    marker.alpha = 0;
+    this.overlayLayer.addChild(marker);
+    Laya.Tween.to(marker, { alpha: 1 }, 140, null, Laya.Handler.create(this, function fadeOut() {
+      Laya.Tween.to(marker, { alpha: 0 }, 360, null, Laya.Handler.create(this, function removeMarker() {
+        marker.removeSelf();
+      }));
+    }));
+  }
+
+  render() {
+    this.clearLayer(this.boardLayer);
+    this.clearLayer(this.overlayLayer);
+    if (!this.dragging && !this.isAnimating) {
+      this.clearLayer(this.effectLayer);
+    }
+    this.columnHitAreas = [];
+    this.updateInfoText();
+    this.renderStock();
+    this.renderCompletedSets();
+    this.renderColumns();
+    if (this.engine.isWin()) {
+      if (!this.winCelebrationPlayed && !this.winCelebrationActive && !this.winCelebrationQueued) {
+        this.queueWinCelebration();
+      } else if (this.winCelebrationPlayed && !this.winCelebrationActive) {
+        this.showWinOverlay();
+      }
+    } else if (this.winCelebrationPlayed && !this.winCelebrationActive) {
+      this.showWinOverlay();
+    }
+    this.updateAutoPlayButton();
+    if (this.autoPlayEnabled && !this.isAnimating && !this.dragging) {
+      this.queueAutoPlayStep(120);
+    }
+  }
+
+  renderStock() {
+    const layout = this.layout;
+    const stockSprite = new Laya.Sprite();
+    stockSprite.pos(30, layout.stockAreaY);
+    this.boardLayer.addChild(stockSprite);
+
+    const remainingPiles = Math.floor(this.engine.stock.length / 10);
+    for (let i = 0; i < Math.max(remainingPiles, 1); i += 1) {
+      const sprite = this.drawCardBack();
+      sprite.scale(layout.stockScale, layout.stockScale);
+      sprite.pos(i * 6, i * 2);
+      sprite.alpha = i < remainingPiles ? 1 : 0.18;
+      stockSprite.addChild(sprite);
+    }
+
+    const label = this.createLabel("库存 " + remainingPiles + "/5", 16, "#FFFFFF", false);
+    label.pos(0, Math.floor(layout.cardHeight * layout.stockScale) + 6);
+    stockSprite.addChild(label);
+  }
+
+  renderCompletedSets() {
+    if (this.winCelebrationActive) {
+      return;
+    }
+    const layout = this.layout;
+    const baseX = layout.stageWidth - 30 - 188;
+    const y = layout.stockAreaY + 6;
+    const label = this.createLabel("已完成", 16, "#FFFFFF", true);
+    label.pos(baseX, y - 20);
+    this.boardLayer.addChild(label);
+
+    for (let i = 0; i < 8; i += 1) {
+      const slot = new Laya.Sprite();
+      slot.pos(baseX + i * 22, y);
+      drawRoundRect(slot.graphics, 0, 0, 38, 54, 8, "#0F5E3A", "#D7C98A", 2);
+      if (i < this.engine.completedSets.length) {
+        const card = this.engine.completedSets[i][0];
+        const doneCard = this.drawCardFront(card, 38, 54, true);
+        slot.addChild(doneCard);
+      }
+      this.boardLayer.addChild(slot);
+    }
+  }
+
+  renderColumns() {
+    const layout = this.layout;
+    for (let columnIndex = 0; columnIndex < 10; columnIndex += 1) {
+      const x = layout.sidePadding + columnIndex * (layout.cardWidth + layout.columnGap);
+      this.columnHitAreas.push({ x: x, width: layout.cardWidth });
+      const column = this.engine.tableau[columnIndex];
+      for (let cardIndex = 0; cardIndex < column.length; cardIndex += 1) {
+        if (
+          this.animatingDeal &&
+          this.animatingDeal.hiddenTopCards &&
+          this.animatingDeal.hiddenTopCards[columnIndex] === cardIndex
+        ) {
+          continue;
+        }
+        if (
+          this.dragging &&
+          this.dragging.fromColumn === columnIndex &&
+          cardIndex >= this.dragging.startIndex
+        ) {
+          continue;
+        }
+        if (
+          this.animatingMove &&
+          this.animatingMove.fromColumn === columnIndex &&
+          cardIndex >= this.animatingMove.startIndex
+        ) {
+          continue;
+        }
+        if (
+          this.animatingMove &&
+          this.animatingMove.toColumn === columnIndex &&
+          this.animatingMove.hideCompletedRun &&
+          cardIndex >= this.animatingMove.completedRunStartIndex
+        ) {
+          continue;
+        }
+        const card = column[cardIndex];
+        const y = layout.boardTop + this.getCardOffset(column, cardIndex);
+        const sprite = card.faceUp
+          ? this.drawCardFront(card, layout.cardWidth, layout.cardHeight, false)
+          : this.drawCardBack();
+        sprite.pos(x, y);
+        sprite.zOrder = cardIndex;
+        if (card.faceUp && this.engine.canLiftSequence(columnIndex, cardIndex)) {
+          sprite.on(Laya.Event.MOUSE_DOWN, this, this.onCardPointerDown, [columnIndex, cardIndex]);
+        }
+        this.boardLayer.addChild(sprite);
+      }
+    }
+  }
+
+  getCardOffset(column, cardIndex) {
+    let offset = 0;
+    for (let i = 0; i < cardIndex; i += 1) {
+      offset += column[i].faceUp ? this.layout.faceUpGap : this.layout.faceDownGap;
+    }
+    return offset;
+  }
+
+  drawCardFront(card, width, height, compact) {
+    const sprite = new Laya.Sprite();
+    const color = SUIT_COLORS[card.suit];
+    sprite.size(width, height);
+    drawRoundRect(sprite.graphics, 0, 0, width, height, 10, "#FFFDF8", "#1D1D1D", 2);
+    drawRoundRect(sprite.graphics, 4, 4, width - 8, height - 8, 8, "#FFFFFF", null, 1);
+
+    const rankText = this.getRankText(card.rank);
+    const corner = this.createLabel(rankText, compact ? 18 : 27, color, true);
+    corner.pos(6, compact ? 3 : 4);
+    sprite.addChild(corner);
+
+    const suit = this.createLabel(SUIT_SYMBOLS[card.suit], compact ? 17 : 24, color, true);
+    suit.pos(6, compact ? 20 : 30);
+    sprite.addChild(suit);
+
+    const center = this.createLabel(rankText, compact ? 27 : 42, color, true);
+    center.width = width;
+    center.align = "center";
+    center.pos(0, compact ? 8 : 12);
+    sprite.addChild(center);
+
+    const centerSuit = this.createLabel(SUIT_SYMBOLS[card.suit], compact ? 24 : 36, color, true);
+    centerSuit.width = width;
+    centerSuit.align = "center";
+    centerSuit.pos(0, compact ? 26 : 48);
+    sprite.addChild(centerSuit);
+
+    return sprite;
+  }
+
+  drawCardBack() {
+    const width = this.layout.cardWidth;
+    const height = this.layout.cardHeight;
+    const sprite = new Laya.Sprite();
+    sprite.size(width, height);
+    if (this.currentCardBackTheme && this.currentCardBackTheme.cardBack) {
+      drawRoundRect(sprite.graphics, 0, 0, width, height, 10, "#F7F1E3", "#1D1D1D", 2);
+      const image = new Laya.Sprite();
+      image.loadImage(this.currentCardBackTheme.cardBack, null, 0, 0, width, height);
+      sprite.addChild(image);
+      const frame = new Laya.Sprite();
+      drawRoundRect(frame.graphics, 0, 0, width, height, 10, null, "#1D1D1D", 2);
+      drawRoundRect(frame.graphics, 4, 4, width - 8, height - 8, 8, null, "rgba(255,255,255,0.72)", 1);
+      sprite.addChild(frame);
+      return sprite;
+    }
+    drawRoundRect(sprite.graphics, 0, 0, width, height, 10, "#D9E7F5", "#1D1D1D", 2);
+    drawRoundRect(sprite.graphics, 6, 6, width - 12, height - 12, 8, "#22577A", null, 1);
+    for (let x = 12; x < width - 12; x += 10) {
+      for (let y = 12; y < height - 12; y += 10) {
+        sprite.graphics.drawCircle(x, y, 2, "#8CC0DE");
+      }
+    }
+    return sprite;
+  }
+
+  getRankText(rank) {
+    if (rank === 1) return "A";
+    if (rank === 11) return "J";
+    if (rank === 12) return "Q";
+    if (rank === 13) return "K";
+    return String(rank);
+  }
+
+  onCardPointerDown(columnIndex, cardIndex) {
+    this.stopAutoPlay(false);
+    if (this.isAnimating) {
+      return;
+    }
+    if (!this.engine.canLiftSequence(columnIndex, cardIndex)) {
+      return;
+    }
+    this.cancelDragging(false);
+    const originX = this.layout.sidePadding + columnIndex * (this.layout.cardWidth + this.layout.columnGap);
+    const originY = this.layout.boardTop + this.getCardOffset(this.engine.tableau[columnIndex], cardIndex);
+    this.pendingPointer = {
+      fromColumn: columnIndex,
+      startIndex: cardIndex,
+      downX: Laya.stage.mouseX,
+      downY: Laya.stage.mouseY,
+      originX: originX,
+      originY: originY
+    };
+  }
+
+  onPointerMove() {
+    if (this.pendingPointer && !this.dragging) {
+      const moveX = Laya.stage.mouseX - this.pendingPointer.downX;
+      const moveY = Laya.stage.mouseY - this.pendingPointer.downY;
+      const distance = Math.sqrt(moveX * moveX + moveY * moveY);
+      if (distance > 8) {
+        this.beginDragFromPending();
+      }
+    }
+    if (!this.dragging) {
+      return;
+    }
+    this.dragging.sprite.pos(
+      Laya.stage.mouseX - this.dragging.offsetX,
+      Laya.stage.mouseY - this.dragging.offsetY
+    );
+  }
+
+  onPointerUp() {
+    if (this.pendingPointer && !this.dragging) {
+      const pending = this.pendingPointer;
+      this.pendingPointer = null;
+      this.tryAutoMove(pending.fromColumn, pending.startIndex);
+      return;
+    }
+    if (!this.dragging) {
+      return;
+    }
+    const targetColumn = this.getColumnIndexByX(Laya.stage.mouseX);
+    if (targetColumn < 0 || !this.engine.canMove(this.dragging.fromColumn, this.dragging.startIndex, targetColumn)) {
+      this.cancelDragging(false);
+      this.showMessage("该移动不合法");
+      this.render();
+      return;
+    }
+    const dragInfo = this.dragging;
+    this.dragging = null;
+    this.animateMove(dragInfo.fromColumn, dragInfo.startIndex, targetColumn, dragInfo.sprite, "已移动牌组");
+  }
+
+  onPointerCancel() {
+    this.pendingPointer = null;
+    this.cancelDragging(true);
+  }
+
+  cancelDragging(shouldRender) {
+    if (!this.dragging) {
+      return;
+    }
+    if (this.dragging.sprite) {
+      Laya.Tween.clearAll(this.dragging.sprite);
+      this.dragging.sprite.removeSelf();
+      this.dragging.sprite.destroy(true);
+    }
+    this.dragging = null;
+    if (shouldRender) {
+      this.render();
+    }
+  }
+
+  clearTransientEffects(resetAnimationState) {
+    Laya.timer.clear(this, this.runAutoPlayStep);
+    Laya.timer.clear(this, this.startWinCelebration);
+    Laya.timer.clear(this, this.finishWinCelebration);
+    Laya.timer.clear(this, this.updateWinCelebrationOrbit);
+    this.clearLayer(this.effectLayer);
+    if (resetAnimationState) {
+      this.animatingMove = null;
+      this.animatingDeal = null;
+      this.lastAutoMove = null;
+      this.winCelebrationActive = false;
+      this.winCelebrationQueued = false;
+      this.pendingWinCelebrationSets = null;
+      this.winCelebrationState = null;
+      this.isAnimating = false;
+    }
+  }
+
+  clearLayer(layer) {
+    if (!layer) {
+      return;
+    }
+    for (let i = layer.numChildren - 1; i >= 0; i -= 1) {
+      const child = layer.getChildAt(i);
+      Laya.Tween.clearAll(child);
+      if (child.offAll) {
+        child.offAll();
+      }
+      child.destroy(true);
+    }
+  }
+
+  beginDragFromPending() {
+    if (!this.pendingPointer) {
+      return;
+    }
+    const pending = this.pendingPointer;
+    this.pendingPointer = null;
+    const cards = this.engine.tableau[pending.fromColumn].slice(pending.startIndex);
+    const dragSprite = this.createMovingStackSprite(cards);
+    dragSprite.pos(pending.originX, pending.originY);
+    dragSprite.mouseEnabled = false;
+    this.dragging = {
+      fromColumn: pending.fromColumn,
+      startIndex: pending.startIndex,
+      sprite: dragSprite,
+      offsetX: pending.downX - pending.originX,
+      offsetY: pending.downY - pending.originY
+    };
+    dragSprite.alpha = 0.92;
+    this.render();
+    this.effectLayer.addChild(dragSprite);
+  }
+
+  tryAutoMove(columnIndex, startIndex) {
+    if (this.isAnimating) {
+      return;
+    }
+    const hints = this.engine.getHints();
+    let best = null;
+    for (let i = 0; i < hints.length; i += 1) {
+      const hint = hints[i];
+      if (hint.fromColumn === columnIndex && hint.startIndex === startIndex) {
+        best = hint;
+        break;
+      }
+    }
+    if (!best) {
+      this.showMessage("这张牌当前没有可自动移动的位置");
+      return;
+    }
+    this.animateMove(best.fromColumn, best.startIndex, best.toColumn, null, "已自动移动牌组");
+  }
+
+  createMovingStackSprite(cards) {
+    const sprite = new Laya.Sprite();
+    sprite.mouseEnabled = false;
+    sprite.mouseThrough = true;
+    for (let i = 0; i < cards.length; i += 1) {
+      const cardSprite = this.drawCardFront(cards[i], this.layout.cardWidth, this.layout.cardHeight, false);
+      cardSprite.pos(0, i * this.layout.faceUpGap);
+      sprite.addChild(cardSprite);
+    }
+    return sprite;
+  }
+
+  createCompletedRunSprite(cards) {
+    const sprite = new Laya.Sprite();
+    sprite.mouseEnabled = false;
+    sprite.mouseThrough = true;
+    for (let i = 0; i < cards.length; i += 1) {
+      const cardSprite = this.drawCardFront(cards[i], 38, 54, true);
+      cardSprite.pos(0, i * 2);
+      sprite.addChild(cardSprite);
+    }
+    return sprite;
+  }
+
+  createWinCelebrationRunSprite(cards) {
+    const sprite = new Laya.Sprite();
+    sprite.mouseEnabled = false;
+    sprite.mouseThrough = true;
+    const compactWidth = 38;
+    const compactHeight = 52;
+    const overlap = 1;
+    for (let i = 0; i < cards.length; i += 1) {
+      const cardSprite = this.drawCardFront(cards[i], compactWidth, compactHeight, true);
+      cardSprite.pos(0, i * overlap);
+      sprite.addChild(cardSprite);
+    }
+    sprite.size(compactWidth, compactHeight + (cards.length - 1) * overlap);
+    sprite.pivot(sprite.width / 2, sprite.height / 2);
+    return sprite;
+  }
+
+  isLiveDisplayObject(displayObject) {
+    return !!(
+      displayObject &&
+      !displayObject.destroyed &&
+      !displayObject._destroyed
+    );
+  }
+
+  cloneCompletedRun(cards) {
+    const cloned = [];
+    for (let i = 0; i < cards.length; i += 1) {
+      cloned.push({
+        id: cards[i].id,
+        rank: cards[i].rank,
+        suit: cards[i].suit,
+        faceUp: true
+      });
+    }
+    return cloned;
+  }
+
+  buildDemoCompletedRun(runIndex) {
+    const cards = [];
+    const suit = runIndex % 4;
+    for (let rank = 13; rank >= 1; rank -= 1) {
+      cards.push({
+        id: -(runIndex * 20 + rank),
+        rank: rank,
+        suit: suit,
+        faceUp: true
+      });
+    }
+    return cards;
+  }
+
+  buildWinCelebrationSets(forceDemo) {
+    const sets = [];
+    if (!forceDemo) {
+      for (let i = 0; i < this.engine.completedSets.length; i += 1) {
+        sets.push(this.cloneCompletedRun(this.engine.completedSets[i]));
+      }
+    }
+    while (sets.length < 8) {
+      sets.push(this.buildDemoCompletedRun(sets.length));
+    }
+    return sets.slice(0, 8);
+  }
+
+  buildWinCelebrationColumns(forceDemo) {
+    const sets = this.buildWinCelebrationSets(forceDemo);
+    const columns = [];
+    for (let i = 0; i < sets.length; i += 1) {
+      columns.push(sets[i].slice().reverse());
+    }
+    return columns;
+  }
+
+  getCompletedSlotPosition(slotIndex) {
+    return {
+      x: this.layout.stageWidth - 30 - 188 + slotIndex * 22,
+      y: this.layout.stockAreaY + 6
+    };
+  }
+
+  getStockLaunchPosition() {
+    return {
+      x: 30 + 12,
+      y: this.layout.stockAreaY + 10
+    };
+  }
+
+  playDealAnimation() {
+    if (!this.engine.canDealFromStock()) {
+      return false;
+    }
+    if (!this.engine.dealFromStock()) {
+      return false;
+    }
+
+    const hiddenTopCards = [];
+    const sprites = [];
+    const launch = this.getStockLaunchPosition();
+    for (let column = 0; column < this.engine.tableau.length; column += 1) {
+      const targetColumn = this.engine.tableau[column];
+      hiddenTopCards[column] = targetColumn.length - 1;
+
+      const sprite = this.drawCardFront(
+        targetColumn[targetColumn.length - 1],
+        this.layout.cardWidth,
+        this.layout.cardHeight,
+        false
+      );
+      sprite.pos(launch.x, launch.y);
+      sprite.alpha = 0.98;
+      sprite.zOrder = 9000 + column;
+      sprites.push({
+        column: column,
+        sprite: sprite,
+        targetX: this.layout.sidePadding + column * (this.layout.cardWidth + this.layout.columnGap),
+        targetY: this.layout.boardTop + this.getCardOffset(targetColumn, targetColumn.length - 1)
+      });
+    }
+
+    this.animatingDeal = {
+      hiddenTopCards: hiddenTopCards,
+      sprites: sprites
+    };
+    this.lastAutoMove = null;
+    this.isAnimating = true;
+    this.render();
+
+    for (let i = 0; i < sprites.length; i += 1) {
+      this.effectLayer.addChild(sprites[i].sprite);
+    }
+
+    let finishedCount = 0;
+    for (let i = 0; i < sprites.length; i += 1) {
+      const item = sprites[i];
+      Laya.Tween.clearAll(item.sprite);
+      Laya.Tween.to(
+        item.sprite,
+        { x: item.targetX, y: item.targetY },
+        170,
+        null,
+        Laya.Handler.create(this, function onDealCardFinish() {
+          Laya.Tween.clearAll(item.sprite);
+          item.sprite.removeSelf();
+          item.sprite.destroy(true);
+          finishedCount += 1;
+          if (finishedCount >= sprites.length) {
+            this.animatingDeal = null;
+            this.isAnimating = false;
+            this.showMessage("已发出一轮新牌");
+            this.render();
+          }
+        }),
+        i * 28
+      );
+    }
+    return true;
+  }
+
+  animateMove(fromColumn, startIndex, toColumn, existingSprite, successMessage) {
+    if (!this.engine.canMove(fromColumn, startIndex, toColumn)) {
+      this.showMessage("该移动不合法");
+      this.render();
+      return;
+    }
+
+    const sourceColumn = this.engine.tableau[fromColumn];
+    const movingCards = sourceColumn.slice(startIndex);
+    const targetCardsPreview = this.engine.tableau[toColumn].slice();
+    const mergedPreview = targetCardsPreview.concat(movingCards);
+    const willCompleteRun = this.engine.formsCompleteRunAfterMove(fromColumn, startIndex, toColumn);
+    const completedRunCards = willCompleteRun ? mergedPreview.slice(mergedPreview.length - 13) : null;
+    const completedRunStartIndex = willCompleteRun ? mergedPreview.length - 13 : -1;
+    const startX = this.layout.sidePadding + fromColumn * (this.layout.cardWidth + this.layout.columnGap);
+    const startY = this.layout.boardTop + this.getCardOffset(sourceColumn, startIndex);
+    const targetX = this.layout.sidePadding + toColumn * (this.layout.cardWidth + this.layout.columnGap);
+    const targetY = this.layout.boardTop + this.getCardOffset(targetCardsPreview, targetCardsPreview.length);
+    const movingSprite = existingSprite || this.createMovingStackSprite(movingCards);
+    if (!existingSprite) {
+      movingSprite.pos(startX, startY);
+    }
+    movingSprite.alpha = 0.98;
+    movingSprite.zOrder = 9999;
+
+    this.animatingMove = {
+      fromColumn: fromColumn,
+      startIndex: startIndex,
+      toColumn: toColumn,
+      hideCompletedRun: false,
+      completedRunStartIndex: -1
+    };
+    this.isAnimating = true;
+    this.render();
+    this.effectLayer.addChild(movingSprite);
+
+    Laya.Tween.clearAll(movingSprite);
+    Laya.Tween.to(
+      movingSprite,
+      { x: targetX, y: targetY },
+      180,
+      null,
+      Laya.Handler.create(this, function onMoveFinish() {
+        Laya.Tween.clearAll(movingSprite);
+        movingSprite.removeSelf();
+        movingSprite.destroy(true);
+        if (!this.engine.move(fromColumn, startIndex, toColumn)) {
+          this.animatingMove = null;
+          this.isAnimating = false;
+          this.showMessage("自动移动失败");
+          this.render();
+          return;
+        }
+        if (!willCompleteRun) {
+          this.animatingMove = null;
+          this.isAnimating = false;
+          this.showMessage(this.engine.isWin() ? "恭喜通关" : successMessage);
+          this.render();
+          return;
+        }
+
+        const completedSlotIndex = this.engine.completedSets.length - 1;
+        const completedRunSprite = this.createCompletedRunSprite(completedRunCards);
+        const completedStartY = this.layout.boardTop + this.getCardOffset(mergedPreview, completedRunStartIndex);
+        const completedTarget = this.getCompletedSlotPosition(completedSlotIndex);
+
+        completedRunSprite.pos(targetX, completedStartY);
+        completedRunSprite.alpha = 0.98;
+        completedRunSprite.zOrder = 10000;
+        this.animatingMove = {
+          fromColumn: fromColumn,
+          startIndex: startIndex,
+          toColumn: toColumn,
+          hideCompletedRun: true,
+          completedRunStartIndex: completedRunStartIndex
+        };
+        this.render();
+        this.effectLayer.addChild(completedRunSprite);
+
+        Laya.Tween.to(
+          completedRunSprite,
+          { x: completedTarget.x, y: completedTarget.y },
+          220,
+          null,
+          Laya.Handler.create(this, function onCompleteRunFinish() {
+            Laya.Tween.clearAll(completedRunSprite);
+            completedRunSprite.removeSelf();
+            completedRunSprite.destroy(true);
+            this.animatingMove = null;
+            this.isAnimating = false;
+            this.showMessage(this.engine.isWin() ? "恭喜通关" : successMessage);
+            this.render();
+          })
+        );
+      })
+    );
+  }
+
+  getColumnIndexByX(x) {
+    for (let i = 0; i < this.columnHitAreas.length; i += 1) {
+      const area = this.columnHitAreas[i];
+      if (x >= area.x && x <= area.x + area.width) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  updateAutoPlayButton() {
+    if (!this.autoPlayButton) {
+      return;
+    }
+    this.paintButton(
+      this.autoPlayButton,
+      this.autoPlayButton.width,
+      this.autoPlayButton.height,
+      this.autoPlayEnabled
+    );
+    this.autoPlayButton.scale(1, 1);
+    this.setButtonLabel(this.autoPlayButton, this.autoPlayEnabled ? "停止" : "托管");
+  }
+
+  isReverseOfLastAutoMove(hint) {
+    if (!this.lastAutoMove || !hint) {
+      return false;
+    }
+    return (
+      hint.fromColumn === this.lastAutoMove.toColumn &&
+      hint.toColumn === this.lastAutoMove.fromColumn &&
+      hint.movingCardId === this.lastAutoMove.movingCardId &&
+      hint.movingLength === this.lastAutoMove.movingLength
+    );
+  }
+
+  chooseAutoPlayHint(hints) {
+    if (!hints || hints.length === 0) {
+      return null;
+    }
+    for (let i = 0; i < hints.length; i += 1) {
+      if (!this.isReverseOfLastAutoMove(hints[i])) {
+        return hints[i];
+      }
+    }
+    return null;
+  }
+
+  queueAutoPlayStep(delay) {
+    if (!this.autoPlayEnabled) {
+      return;
+    }
+    Laya.timer.clear(this, this.runAutoPlayStep);
+    Laya.timer.once(delay || 120, this, this.runAutoPlayStep);
+  }
+
+  stopAutoPlay(showMessage) {
+    if (!this.autoPlayEnabled) {
+      return;
+    }
+    this.autoPlayEnabled = false;
+    Laya.timer.clear(this, this.runAutoPlayStep);
+    this.updateAutoPlayButton();
+    if (showMessage) {
+      this.showMessage("自动托管已停止");
+    }
+  }
+
+  runAutoPlayStep() {
+    if (!this.autoPlayEnabled || this.isAnimating || this.dragging) {
+      return;
+    }
+    if (this.engine.isWin()) {
+      this.autoPlayEnabled = false;
+      this.updateAutoPlayButton();
+      this.showMessage("自动托管已通关");
+      return;
+    }
+
+    const hints = this.engine.getHints();
+    const best = this.chooseAutoPlayHint(hints);
+    if (best) {
+      this.lastAutoMove = {
+        fromColumn: best.fromColumn,
+        toColumn: best.toColumn,
+        movingCardId: best.movingCardId,
+        movingLength: best.movingLength
+      };
+      this.animateMove(best.fromColumn, best.startIndex, best.toColumn, null, "自动托管移动");
+      return;
+    }
+
+    if (this.engine.canDealFromStock()) {
+      this.playDealAnimation();
+      return;
+    }
+
+    if (hints.length > 0) {
+      this.lastAutoMove = null;
+      const fallback = hints[0];
+      this.animateMove(fallback.fromColumn, fallback.startIndex, fallback.toColumn, null, "自动托管移动");
+      return;
+    }
+
+    if (this.autoPlayAttempts < this.maxAutoPlayAttempts) {
+      this.autoPlayAttempts += 1;
+      this.startNewGame(this.engine.difficulty, true);
+      this.showMessage("自动托管重开第 " + this.autoPlayAttempts + " 局");
+      this.queueAutoPlayStep(220);
+      return;
+    }
+
+    this.autoPlayEnabled = false;
+    this.updateAutoPlayButton();
+    this.showMessage("自动托管未能在限定局数内通关");
+  }
+
+  showWinOverlay() {
+    const panel = new Laya.Sprite();
+    panel.size(this.width, this.height);
+    panel.mouseEnabled = true;
+    panel.mouseThrough = false;
+    panel.graphics.drawRect(0, 0, this.width, this.height, "rgba(0,0,0,0.38)");
+    const box = new Laya.Sprite();
+    box.mouseEnabled = true;
+    drawRoundRect(box.graphics, 0, 0, 320, 210, 18, "#FFF6D6", "#8B6A1B", 3);
+    box.pos((this.width - 320) / 2, (this.height - 210) / 2);
+
+    const title = this.createLabel("胜利", 34, "#7B5A1D", true);
+    title.width = 320;
+    title.align = "center";
+    title.pos(0, 24);
+    box.addChild(title);
+
+    const detail = this.createLabel(
+      "分数 " + this.engine.score + "  步数 " + this.engine.moves + "  时间 " + this.formatTime(this.engine.elapsedSeconds),
+      18,
+      "#4E3A08",
+      false
+    );
+    detail.width = 288;
+    detail.wordWrap = true;
+    detail.align = "center";
+    detail.pos(16, 84);
+    box.addChild(detail);
+
+    const replay = this.buildButton("再来一局", 140, 40, this.onNewGameTap.bind(this));
+    replay.pos(90, 154);
+    box.addChild(replay);
+
+    panel.addChild(box);
+    this.overlayLayer.addChild(panel);
+  }
+
+  queueWinCelebration(customColumns) {
+    if (this.winCelebrationQueued || this.winCelebrationActive || this.winCelebrationPlayed) {
+      return;
+    }
+    this.pendingWinCelebrationSets = customColumns || this.buildWinCelebrationColumns(false);
+    this.winCelebrationQueued = true;
+    Laya.timer.once(0, this, this.startWinCelebration);
+  }
+
+  startWinCelebration() {
+    if (this.winCelebrationActive || this.winCelebrationPlayed) {
+      return;
+    }
+
+    this.winCelebrationQueued = false;
+    this.stopAutoPlay(false);
+    this.winCelebrationActive = true;
+    this.isAnimating = true;
+    this.showMessage("通关庆祝开始");
+    const celebrationColumns = this.pendingWinCelebrationSets || this.buildWinCelebrationColumns(false);
+    this.pendingWinCelebrationSets = null;
+
+    const centerX = Math.floor(this.width / 2);
+    const centerY = Math.floor(this.height / 2);
+    const totalDuration = 3000;
+    const gatherDuration = 1100;
+    const fadeDuration = 320;
+    const cards = [];
+    const columns = [];
+    const displayWidth = Math.floor(this.width * 0.9);
+    const displayHeight = Math.floor(this.height * 0.74);
+    const rawCardWidth = this.layout.cardWidth;
+    const rawCardHeight = this.layout.cardHeight;
+    const columnGap = 8;
+    const rowGap = 6;
+    const fitScaleX = (displayWidth - columnGap * 7) / (rawCardWidth * 8);
+    const fitScaleY = (displayHeight - rowGap * 12) / (rawCardHeight * 13);
+    const cardScale = Math.min(1, fitScaleX, fitScaleY);
+    const cardWidth = Math.max(18, Math.floor(rawCardWidth * cardScale));
+    const cardHeight = Math.max(24, Math.floor(rawCardHeight * cardScale));
+    const gridWidth = cardWidth * 8 + columnGap * 7;
+    const gridHeight = cardHeight * 13 + rowGap * 12;
+    const gridStartX = Math.floor((this.width - gridWidth) / 2);
+    const gridStartY = Math.floor((this.height - gridHeight) / 2);
+    const dimmer = new Laya.Sprite();
+    dimmer.size(this.width, this.height);
+    dimmer.graphics.drawRect(0, 0, this.width, this.height, "rgba(4,20,12,0.24)");
+    dimmer.alpha = 0;
+    this.effectLayer.addChild(dimmer);
+    Laya.Tween.to(dimmer, { alpha: 1 }, 260);
+
+    const boardContainer = new Laya.Sprite();
+    boardContainer.pos(centerX, centerY);
+    boardContainer.pivot(Math.floor(gridWidth / 2), Math.floor(gridHeight / 2));
+    boardContainer.size(gridWidth, gridHeight);
+    boardContainer.zOrder = 11999;
+    this.effectLayer.addChild(boardContainer);
+
+    for (let columnIndex = 0; columnIndex < celebrationColumns.length; columnIndex += 1) {
+      const source = this.getCompletedSlotPosition(columnIndex);
+      const columnSprite = new Laya.Sprite();
+      columnSprite.size(cardWidth, gridHeight);
+      columnSprite.pos(gridStartX + columnIndex * (cardWidth + columnGap), gridStartY);
+      columnSprite.alpha = 0;
+      columnSprite.y += 24;
+      this.effectLayer.addChild(columnSprite);
+      columns.push(columnSprite);
+
+      const columnCards = celebrationColumns[columnIndex];
+      for (let cardIndex = 0; cardIndex < columnCards.length; cardIndex += 1) {
+        const card = columnCards[cardIndex];
+        const flyingCard = this.drawCardFront(card, rawCardWidth, rawCardHeight, false);
+        const targetCard = this.drawCardFront(card, cardWidth, cardHeight, false);
+        const targetY = cardIndex * (cardHeight + rowGap);
+        flyingCard.pos(source.x, source.y);
+        flyingCard.alpha = 0.98;
+        flyingCard.zOrder = 13000 + columnIndex * 20 + cardIndex;
+        this.effectLayer.addChild(flyingCard);
+        targetCard.pos(0, targetY);
+        columnSprite.addChild(targetCard);
+        cards.push(flyingCard);
+        Laya.Tween.to(
+          flyingCard,
+          { x: columnSprite.x, y: columnSprite.y + targetY, scaleX: cardScale, scaleY: cardScale },
+          260,
+          Laya.Ease.cubicOut,
+          Laya.Handler.create(this, function onColumnCardArrive() {
+            if (this.isLiveDisplayObject(flyingCard)) {
+              flyingCard.removeSelf();
+              flyingCard.destroy(true);
+            }
+            targetCard.alpha = 1;
+          }),
+          columnIndex * 120 + cardIndex * 18
+        );
+        targetCard.alpha = 0;
+      }
+
+      Laya.Tween.to(
+        columnSprite,
+        { alpha: 1, y: gridStartY },
+        220,
+        Laya.Ease.backOut,
+        null,
+        columnIndex * 120
+      );
+    }
+
+    this.winCelebrationState = {
+      cards: cards,
+      columns: columns,
+      dimmer: dimmer,
+      boardContainer: boardContainer,
+      startTime: Date.now(),
+      totalDuration: totalDuration,
+      gatherDuration: gatherDuration,
+      fadeDuration: fadeDuration,
+      shakeBaseX: centerX,
+      shakeBaseY: centerY
+    };
+
+    Laya.timer.frameLoop(1, this, this.updateWinCelebrationOrbit);
+    Laya.timer.once(totalDuration, this, this.finishWinCelebration);
+  }
+
+  updateWinCelebrationOrbit() {
+    if (!this.winCelebrationActive || !this.winCelebrationState) {
+      return;
+    }
+
+    const state = this.winCelebrationState;
+    if (!this.isLiveDisplayObject(state.boardContainer)) {
+      this.finishWinCelebration();
+      return;
+    }
+
+    const elapsed = Date.now() - state.startTime;
+    const shakeElapsed = Math.max(0, elapsed - state.gatherDuration);
+    const shakeWindow = Math.max(1, state.totalDuration - state.gatherDuration - state.fadeDuration);
+    const shakeProgress = Math.min(1, shakeElapsed / shakeWindow);
+    const fadeStart = state.totalDuration - state.fadeDuration;
+    const fadeProgress = elapsed > fadeStart ? Math.min(1, (elapsed - fadeStart) / state.fadeDuration) : 0;
+    const shakeX = Math.sin(shakeElapsed / 55) * (4 + shakeProgress * 4);
+    const shakeY = Math.cos(shakeElapsed / 70) * (3 + shakeProgress * 3);
+    state.boardContainer.pos(state.shakeBaseX + shakeX, state.shakeBaseY + shakeY);
+    state.boardContainer.alpha = 1 - fadeProgress;
+
+    for (let i = 0; i < state.cards.length; i += 1) {
+      const item = state.cards[i];
+      if (!this.isLiveDisplayObject(item.sprite)) {
+        continue;
+      }
+      item.sprite.alpha = 1 - fadeProgress;
+    }
+    for (let i = 0; i < state.columns.length; i += 1) {
+      if (this.isLiveDisplayObject(state.columns[i])) {
+        state.columns[i].alpha = 1 - fadeProgress;
+      }
+    }
+  }
+
+  finishWinCelebration() {
+    if (!this.winCelebrationActive) {
+      return;
+    }
+
+    Laya.timer.clear(this, this.updateWinCelebrationOrbit);
+    Laya.timer.clear(this, this.finishWinCelebration);
+
+    if (this.winCelebrationState && this.isLiveDisplayObject(this.winCelebrationState.dimmer)) {
+      Laya.Tween.clearAll(this.winCelebrationState.dimmer);
+    }
+    if (this.winCelebrationState && this.isLiveDisplayObject(this.winCelebrationState.boardContainer)) {
+      Laya.Tween.clearAll(this.winCelebrationState.boardContainer);
+    }
+
+    this.winCelebrationActive = false;
+    this.winCelebrationPlayed = true;
+    this.pendingWinCelebrationSets = null;
+    this.winCelebrationState = null;
+    this.isAnimating = false;
+    this.showMessage("恭喜通关");
+    this.render();
+  }
+}
+
+module.exports = SpiderSolitaireScene;

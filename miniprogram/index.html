@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>蜘蛛纸牌</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #106B42;
+      touch-action: none;
+    }
+    body {
+      position: fixed;
+      inset: 0;
+      font-family: Arial, "Microsoft YaHei", sans-serif;
+    }
+    canvas {
+      display: block;
+    }
+    #loading {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      color: #fff;
+      font-size: 18px;
+      background: #106B42;
+    }
+    #loading.hidden {
+      display: none;
+    }
+    .spinner {
+      width: 40px;
+      height: 40px;
+      border: 4px solid rgba(255,255,255,0.3);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div id="loading"><div class="spinner"></div><div>加载中...</div></div>
+
+  <script>
+    window.addEventListener("error", function(event) {
+      var loading = document.getElementById("loading");
+      if (loading) {
+        loading.className = "";
+        loading.innerHTML = "<div>游戏加载失败</div><div style=\"font-size:12px;max-width:80%;text-align:center;opacity:.85\">" +
+          String(event.message || "未知错误") + "</div>";
+      }
+    });
+  </script>
+  <script src="libs/laya.core.js"></script>
+  <script src="libs/laya.webgl_2D.js"></script>
+  <script src="game.bundle.js"></script>
+  <script>
+    setTimeout(function() {
+      var loading = document.getElementById("loading");
+      if (loading) {
+        loading.className = "hidden";
+      }
+    }, 300);
+  </script>
+</body>
+</html>
